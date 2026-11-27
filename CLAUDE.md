@@ -13,3 +13,7 @@ This repository is currently empty — it contains no source code, build configu
 - When the first real code lands, replace the contents of this file with:
   1. The commonly used development commands (build, lint, test, and how to run a single test).
   2. A high-level description of the architecture that isn't obvious from reading a single file.
+
+## Language
+
+- 会話や返答はすべて日本語で行うこと。
