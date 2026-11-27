@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    ArpgLessons
+    フリーゲーム「シャドウフレア」の動きから機能を予測し、
+    C# 学習用の大枠として生成したプロジェクトです（模範実装は含みません）。
+  -->
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>ArpgLessons</RootNamespace>
+    <!-- 学習中は未使用変数などの警告が大量に出るため、一部だけ抑制しています -->
+    <!-- 未実装(TODO)のうちは null 初期化警告 CS8618 も大量に出るため抑制。実装が進んだら外してみよう -->
+    <NoWarn>$(NoWarn);CS0169;CS0414;CS0649;CS8618</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Lesson09 で読み込むマスターデータ(JSON)を出力フォルダへコピー -->
+    <None Update="Data\**\*.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

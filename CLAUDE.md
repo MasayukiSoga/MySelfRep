@@ -2,14 +2,25 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Current State
+## Overview
 
-This repository is currently empty — it contains no source code, build configuration, or documentation yet. This CLAUDE.md was generated as the repository's first file.
+`ArpgLessons` is a C# (.NET 8) console solution for JetBrains Rider, used as **learning material**.
+It is a lesson-by-lesson skeleton of an action RPG whose features were *predicted from observing the
+freeware game ShadowFlare*. It intentionally contains **no reference implementations**: method bodies
+are `TODO` comments + `throw new NotImplementedException()` for the user to write themselves.
+Do not fill in implementations unless the user explicitly asks. Keep all comments/docs in Japanese,
+and keep the title header (stating the ShadowFlare-observation origin) at the top of every `.cs` file.
 
-## Guidance for Future Sessions
+## Commands
 
-- There are no build, lint, or test commands to document yet. Once a project is scaffolded here (e.g., a `package.json`, `Makefile`, `pyproject.toml`, or similar appears), regenerate or update this file to document the actual commands and architecture.
-- Do not assume a language, framework, or project structure — none has been established.
-- When the first real code lands, replace the contents of this file with:
-  1. The commonly used development commands (build, lint, test, and how to run a single test).
-  2. A high-level description of the architecture that isn't obvious from reading a single file.
+- Build: `dotnet build ArpgLessons.sln`
+- Run (lesson menu): `dotnet run --project ArpgLessons`
+- There are no tests yet.
+
+## Architecture
+
+- `ArpgLessons/Program.cs` — lesson selection menu; catches `NotImplementedException` and prints where.
+- `ArpgLessons/Core/ILesson.cs` — each lesson's `LessonXX` class implements this; register new ones in `Program.Lessons`.
+- `ArpgLessons/Lessons/LessonXX_*/` — namespace `ArpgLessons.LessonXX`. Later lessons depend on earlier
+  ones' types (e.g. Lesson04 uses Lesson03 `Character`, Lesson14 `GameSession` wires everything via events).
+- `ArpgLessons/Data/*.json` — fictional sample master data, copied to output, loaded in Lesson09.
