@@ -21,7 +21,7 @@ import (
 const usage = `少人数グループ向けチャットサーバー
 
 使い方:
-  chat serve    [-addr 127.0.0.1:8080] [-data DIR] [-max-upload-mb 10] [-trust-proxy]
+  chat serve    [-addr 127.0.0.1:8080] [-data DIR] [-max-upload-mb 10] [-trust-proxy] [-push-contact mailto:you@example.com]
   chat useradd  [-data DIR] [-admin] [-display 表示名] NAME   ユーザーを作成(パスワードは対話入力)
   chat passwd   [-data DIR] NAME                             パスワードを変更
   chat userdel  [-data DIR] NAME                             ユーザーと投稿を削除
@@ -96,6 +96,7 @@ func cmdServe(args []string) error {
 	addr := fs.String("addr", "127.0.0.1:8080", "待ち受けアドレス")
 	maxMB := fs.Int64("max-upload-mb", 10, "添付ファイルの最大サイズ(MB)")
 	trustProxy := fs.Bool("trust-proxy", false, "リバースプロキシの X-Forwarded-For / X-Forwarded-Proto を信用する")
+	pushSubject := fs.String("push-contact", "mailto:admin@example.com", "プッシュ通知サービスに伝える連絡先(mailto: または https: のURL)")
 	fs.Parse(args)
 
 	st, uploads, err := openData(*data)
@@ -104,7 +105,10 @@ func cmdServe(args []string) error {
 	}
 	defer st.Close()
 
-	srv := NewServer(st, uploads, *maxMB<<20, *trustProxy)
+	srv, err := NewServer(st, uploads, *maxMB<<20, *trustProxy, *pushSubject)
+	if err != nil {
+		return err
+	}
 	httpSrv := &http.Server{
 		Addr:              *addr,
 		Handler:           srv.Handler(),

@@ -7,6 +7,8 @@
 <title>チャット</title>
 <link rel="stylesheet" href="/style.css">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
 </head>
 <body>
 
@@ -56,6 +58,11 @@
       <h2 id="room-title"></h2>
       <span id="conn-status" class="conn-status"></span>
     </header>
+    <div id="banner" class="banner hidden">
+      <span id="banner-text"></span>
+      <button type="button" id="banner-btn"></button>
+      <button type="button" id="banner-close" class="icon-btn small" aria-label="閉じる">✕</button>
+    </div>
     <div id="messages" class="messages" aria-live="polite"></div>
     <form id="composer" class="composer">
       <div id="attach-preview" class="attach-preview hidden">
@@ -85,7 +92,9 @@
     <button type="submit">パスワードを変更</button>
   </form>
   <div class="stack">
-    <button type="button" id="notify-btn">デスクトップ通知を有効にする</button>
+    <button type="button" id="notify-btn">通知をオンにする</button>
+    <p id="notify-help" class="info hidden">Android の「設定 → アプリ → このアプリ(またはChrome) → 通知」から許可してください。</p>
+    <button type="button" id="install-btn" class="hidden">ホーム画面にインストール</button>
   </div>
   <div id="admin-section" class="stack hidden">
     <button type="button" id="invite-btn">招待リンクを発行(管理者)</button>

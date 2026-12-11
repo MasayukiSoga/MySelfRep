@@ -112,6 +112,11 @@ a { color: var(--accent); }
 .msg-file { display: inline-block; margin-top: 4px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; text-decoration: none; }
 .empty { text-align: center; color: var(--muted); margin-top: 40px; }
 
+/* 案内バナー */
+.banner { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--mine); border-bottom: 1px solid var(--border); font-size: 14px; }
+.banner span { flex: 1; }
+.banner button:not(.icon-btn) { padding: 6px 12px; font-size: 13px; white-space: nowrap; }
+
 /* 入力欄 */
 .composer { border-top: 1px solid var(--border); padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
 .composer-row { display: flex; gap: 8px; align-items: flex-end; }
@@ -138,5 +143,15 @@ dialog .stack { margin-bottom: 16px; }
   .backdrop { display: none; }
   .app.side-open .backdrop { display: block; position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 10; }
   .messages { padding: 8px; }
-  .msg-del { display: block; opacity: .5; }
+  input, textarea { font-size: 16px; }
+}
+/* タッチ端末: 長押しで削除するのでボタンは出さない。文字選択より長押しメニューを優先 */
+@media (pointer: coarse) {
+  .msg { -webkit-touch-callout: none; }
+  .msg:hover { background: none; }
+  button, .room-list li { -webkit-tap-highlight-color: transparent; }
+}
+/* インストールしたアプリとして起動したとき */
+@media (display-mode: standalone) {
+  .main-head { padding-top: max(10px, env(safe-area-inset-top)); }
 }

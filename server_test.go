@@ -21,6 +21,7 @@ import (
 type testEnv struct {
 	t     *testing.T
 	store *Store
+	app   *Server
 	srv   *httptest.Server
 }
 
@@ -32,10 +33,14 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
-	s := NewServer(st, uploads, 1<<20, false)
+	s, err := NewServer(st, uploads, 1<<20, false, "mailto:test@example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.insecurePush = true
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &testEnv{t: t, store: st, srv: ts}
+	return &testEnv{t: t, store: st, app: s, srv: ts}
 }
 
 func (e *testEnv) client() *http.Client {

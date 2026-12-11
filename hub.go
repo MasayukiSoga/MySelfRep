@@ -20,8 +20,9 @@ type Hub struct {
 }
 
 type client struct {
-	userID int64
-	send   chan []byte
+	userID  int64
+	send    chan []byte
+	visible bool // アプリ(画面)が前面に表示されているか。クライアントから通知される
 }
 
 type Event struct {
@@ -102,6 +103,25 @@ func (h *Hub) OnlineUsers() []int64 {
 	return ids
 }
 
+// VisibleUsers はアプリを前面に表示しているユーザーの集合を返す(プッシュ通知の抑制用)。
+func (h *Hub) VisibleUsers() map[int64]bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	m := map[int64]bool{}
+	for c := range h.clients {
+		if c.visible {
+			m[c.userID] = true
+		}
+	}
+	return m
+}
+
+func (h *Hub) setVisible(c *client, v bool) {
+	h.mu.Lock()
+	c.visible = v
+	h.mu.Unlock()
+}
+
 func (h *Hub) broadcastPresence() {
 	online := h.OnlineUsers()
 	if online == nil {
@@ -111,7 +131,8 @@ func (h *Hub) broadcastPresence() {
 }
 
 // serveWS は認証済みユーザーの WebSocket 接続を処理する。
-// クライアント→サーバーの送信は REST API で行うため、WS はサーバーからの配信専用。
+// メッセージ送信などは REST API で行い、WS は主にサーバーからの配信に使う。
+// クライアントからは表示状態 {"type":"visibility","visible":true|false} だけを受け取る。
 func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request, u *User) {
 	// Origin が Host と一致しない接続は websocket.Accept が拒否する(CSRF対策)
 	conn, err := websocket.Accept(w, r, nil)
@@ -119,12 +140,31 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request, u *User) {
 		return
 	}
 	defer conn.CloseNow()
+	conn.SetReadLimit(4096)
 
 	c := &client{userID: u.ID, send: make(chan []byte, 64)}
 	h.add(c)
 	defer h.remove(c)
 
-	ctx := conn.CloseRead(r.Context())
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	go func() {
+		defer cancel()
+		for {
+			_, b, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			var in struct {
+				Type    string `json:"type"`
+				Visible bool   `json:"visible"`
+			}
+			if json.Unmarshal(b, &in) == nil && in.Type == "visibility" {
+				h.setVisible(c, in.Visible)
+			}
+		}
+	}()
+
 	ping := time.NewTicker(30 * time.Second)
 	defer ping.Stop()
 
@@ -137,16 +177,16 @@ func (h *Hub) serveWS(w http.ResponseWriter, r *http.Request, u *User) {
 				conn.Close(websocket.StatusPolicyViolation, "disconnected")
 				return
 			}
-			wctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
 			err := conn.Write(wctx, websocket.MessageText, b)
-			cancel()
+			wcancel()
 			if err != nil {
 				return
 			}
 		case <-ping.C:
-			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
 			err := conn.Ping(pctx)
-			cancel()
+			pcancel()
 			if err != nil {
 				return
 			}

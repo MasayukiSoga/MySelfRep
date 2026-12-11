@@ -21,7 +21,8 @@ var (
 	ErrInvalidInvite = errors.New("invalid or used invite code")
 )
 
-const sessionTTL = 30 * 24 * time.Hour
+// スマホアプリとして使うため長めにする(使うたびに自動延長)
+const sessionTTL = 90 * 24 * time.Hour
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("dummy-password"), bcrypt.DefaultCost)
 
@@ -98,6 +99,18 @@ CREATE TABLE IF NOT EXISTS messages (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS messages_room_id ON messages(room_id, id);
+CREATE TABLE IF NOT EXISTS settings (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+	endpoint     TEXT PRIMARY KEY,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	session_hash TEXT NOT NULL REFERENCES sessions(token_hash) ON DELETE CASCADE,
+	p256dh       TEXT NOT NULL,
+	auth         TEXT NOT NULL,
+	created_at   INTEGER NOT NULL
+);
 `
 
 func OpenStore(path string) (*Store, error) {
@@ -399,6 +412,12 @@ func (s *Store) Rooms() ([]Room, error) {
 		rooms = append(rooms, r)
 	}
 	return rooms, rows.Err()
+}
+
+func (s *Store) RoomName(id int64) (string, bool) {
+	var name string
+	err := s.db.QueryRow(`SELECT name FROM rooms WHERE id = ?`, id).Scan(&name)
+	return name, err == nil
 }
 
 func (s *Store) RoomExists(id int64) bool {

@@ -8,6 +8,9 @@ const el = (tag, cls, text) => {
   return e;
 };
 
+const isTouch = matchMedia('(pointer: coarse)').matches;
+const isStandalone = matchMedia('(display-mode: standalone)').matches;
+
 const state = {
   me: null,
   users: new Map(),     // id -> user
@@ -52,6 +55,17 @@ function markSeen(roomId, msgId) {
   if (msgId > getSeen(roomId)) localStorage.setItem(seenKey(roomId), String(msgId));
   state.unread.delete(roomId);
   renderRooms();
+  clearNotifications(roomId);
+}
+
+// 読んだルームの通知を通知欄から消す
+async function clearNotifications(roomId) {
+  if (!('serviceWorker' in navigator) || document.hidden) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return;
+    for (const n of await reg.getNotifications({ tag: 'room-' + roomId })) n.close();
+  } catch (_) { /* ignore */ }
 }
 
 // ---------- 認証画面 ----------
@@ -96,10 +110,24 @@ $('#register-form').addEventListener('submit', async (e) => {
 
 async function init() {
   const m = location.hash.match(/invite=([0-9a-f]+)/);
+  // 通知をタップして起動された場合は該当ルームを開く
+  const r = location.hash.match(/room=(\d+)/);
+  if (r) {
+    localStorage.setItem('lastRoom', r[1]);
+    history.replaceState(null, '', location.pathname);
+  }
   try {
     state.me = await api('GET', '/api/me');
     startApp();
   } catch (err) {
+    if (err.status === undefined) {
+      // 圏外などでサーバーに届かない
+      showAuth('login');
+      $('#auth-error').textContent = 'サーバーに接続できません。電波の良い場所で自動的に再接続します。';
+      window.addEventListener('online', init, { once: true });
+      setTimeout(() => { if (!state.me) init(); }, 15000);
+      return;
+    }
     if (m) {
       showAuth('register');
       $('#register-form [name=invite]').value = m[1];
@@ -114,7 +142,7 @@ async function startApp() {
   $('#app').classList.remove('hidden');
   $('#me-name').textContent = state.me.display_name;
   $('#admin-section').classList.toggle('hidden', !state.me.is_admin);
-  updateNotifyBtn();
+  setupPush(false).finally(updateBanner);
   await refreshAll();
   connectWS();
 }
@@ -149,6 +177,7 @@ function connectWS() {
     if (state.wsRetry > 0) refreshAll().catch(() => {});
     state.wsRetry = 0;
     $('#conn-status').textContent = '';
+    sendVisibility();
   };
   ws.onmessage = (e) => {
     let ev;
@@ -171,13 +200,36 @@ function connectWS() {
   };
 }
 
-// スマホのスリープ復帰などで切れていたらすぐ再接続
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    if (state.me && !state.ws) connectWS();
-    if (state.roomId) maybeMarkSeen();
-    updateTitle();
+// 表示状態をサーバーに伝える(前面にいる間はプッシュ通知を送らないため)
+function sendVisibility() {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+    state.ws.send(JSON.stringify({ type: 'visibility', visible: !document.hidden }));
   }
+}
+
+// アプリを背面から戻したとき: 切れていれば再接続、しばらく離れていたら最新を取り直す
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  sendVisibility();
+  if (document.hidden) {
+    hiddenAt = Date.now();
+    return;
+  }
+  if (!state.me) return;
+  if (!state.ws) {
+    connectWS();
+  } else if (hiddenAt && Date.now() - hiddenAt > 30000) {
+    // 接続が生きているように見えても、端末のスリープ中に取りこぼしている可能性がある
+    refreshAll().catch(() => {});
+  }
+  if (state.roomId) {
+    maybeMarkSeen();
+    clearNotifications(state.roomId);
+  }
+  updateTitle();
+});
+window.addEventListener('pagehide', () => {
+  if (state.ws && state.ws.readyState === WebSocket.OPEN) state.ws.send(JSON.stringify({ type: 'visibility', visible: false }));
 });
 
 function handleEvent(ev) {
@@ -224,7 +276,6 @@ function onMessage(m) {
     state.unread.set(m.room_id, n > 0 ? n + 1 : 1);
     renderRooms();
   }
-  if (!mine && (document.hidden || m.room_id !== state.roomId)) notify(m);
   updateTitle();
 }
 
@@ -412,10 +463,19 @@ function renderMessages(scroll) {
       }
     }
     if (mine || (state.me && state.me.is_admin)) {
-      const del = el('button', 'msg-del', '削除');
-      del.type = 'button';
-      del.addEventListener('click', () => deleteMessage(m.id));
-      div.append(del);
+      if (isTouch) {
+        // スマホでは長押しで削除
+        div.addEventListener('contextmenu', (e) => {
+          if (e.target.closest('a')) return;
+          e.preventDefault();
+          deleteMessage(m.id);
+        });
+      } else {
+        const del = el('button', 'msg-del', '削除');
+        del.type = 'button';
+        del.addEventListener('click', () => deleteMessage(m.id));
+        div.append(del);
+      }
     }
     frag.append(div);
     prev = m;
@@ -446,7 +506,6 @@ async function deleteMessage(id) {
 // ---------- 送信 ----------
 
 const input = $('#input');
-const isTouch = matchMedia('(pointer: coarse)').matches;
 if (isTouch) input.placeholder = 'メッセージ';
 
 function autosize() {
@@ -537,45 +596,148 @@ function updateTitle() {
   document.title = (n ? `(${n}) ` : '') + (room ? `#${room.name} - ` : '') + 'チャット';
 }
 
-function notify(m) {
-  if (!('Notification' in window) || Notification.permission !== 'granted') return;
-  if (localStorage.getItem('notify') !== 'on') return;
-  const room = state.rooms.get(m.room_id);
-  const u = state.users.get(m.user_id);
-  const n = new Notification(`${u ? u.display_name : m.user_name}  #${room ? room.name : ''}`, {
-    body: m.body || (m.file ? `📎 ${m.file.name}` : ''),
-    tag: 'room-' + m.room_id,
-    icon: '/icon.svg',
-  });
-  n.onclick = () => { window.focus(); selectRoom(m.room_id); n.close(); };
+// ---------- プッシュ通知(アプリを閉じていても届く) ----------
+
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+
+function b64ToBytes(b64) {
+  const pad = '='.repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, (c) => c.charCodeAt(0));
 }
+
+// ask=false: 既に許可済みなら黙って購読をサーバーに登録(起動のたびに実行)
+// ask=true : 許可ダイアログを出す(ボタン操作から呼ぶ)
+async function setupPush(ask) {
+  if (!pushSupported || !state.me) return false;
+  if (Notification.permission === 'denied') return false;
+  if (Notification.permission === 'default') {
+    if (!ask) return false;
+    if (await Notification.requestPermission() !== 'granted') return false;
+  }
+  if (!ask && localStorage.getItem('push') === 'off') return false;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const { key } = await api('GET', '/api/push/key');
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+    }
+    await api('POST', '/api/push/subscribe', sub.toJSON());
+    localStorage.setItem('push', 'on');
+    return true;
+  } catch (err) {
+    console.warn('push setup failed', err);
+    return false;
+  }
+}
+
+async function disablePush() {
+  localStorage.setItem('push', 'off');
+  if (!pushSupported) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) {
+      await api('DELETE', '/api/push/subscribe', { endpoint: sub.endpoint }).catch(() => {});
+      await sub.unsubscribe();
+    }
+  } catch (_) { /* ignore */ }
+}
+
+const pushOn = () => pushSupported && Notification.permission === 'granted' && localStorage.getItem('push') === 'on';
 
 function updateNotifyBtn() {
   const btn = $('#notify-btn');
-  if (!('Notification' in window)) {
-    btn.textContent = 'このブラウザは通知に対応していません';
+  if (!pushSupported) {
+    btn.textContent = 'この環境は通知に対応していません';
     btn.disabled = true;
-    return;
+  } else if (Notification.permission === 'denied') {
+    btn.textContent = '通知がブロックされています';
+    btn.disabled = true;
+    $('#notify-help').classList.remove('hidden');
+  } else {
+    btn.textContent = pushOn() ? '通知をオフにする' : '通知をオンにする';
   }
-  const on = Notification.permission === 'granted' && localStorage.getItem('notify') === 'on';
-  btn.textContent = on ? 'デスクトップ通知を無効にする' : 'デスクトップ通知を有効にする';
 }
 
 $('#notify-btn').addEventListener('click', async () => {
-  const on = Notification.permission === 'granted' && localStorage.getItem('notify') === 'on';
-  if (on) {
-    localStorage.setItem('notify', 'off');
+  if (pushOn()) {
+    await disablePush();
+    $('#settings-msg').textContent = 'この端末への通知をオフにしました';
+  } else if (await setupPush(true)) {
+    $('#settings-msg').textContent = '通知をオンにしました';
   } else {
-    const p = await Notification.requestPermission();
-    if (p === 'granted') localStorage.setItem('notify', 'on');
-    else $('#settings-msg').textContent = 'ブラウザの設定で通知が拒否されています';
+    $('#settings-msg').textContent = '通知を有効にできませんでした';
   }
   updateNotifyBtn();
+  updateBanner();
 });
+
+// ---------- インストール・案内バナー ----------
+
+let installPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  updateBanner();
+});
+window.addEventListener('appinstalled', () => { installPrompt = null; updateBanner(); });
+
+async function doInstall() {
+  if (!installPrompt) return;
+  installPrompt.prompt();
+  await installPrompt.userChoice;
+  installPrompt = null;
+  updateBanner();
+}
+
+function updateBanner() {
+  const banner = $('#banner');
+  const dismissed = (k) => localStorage.getItem('dismiss:' + k) === '1';
+  let kind = null;
+  if (installPrompt && !isStandalone && !dismissed('install')) kind = 'install';
+  else if (pushSupported && Notification.permission === 'default' && !dismissed('push')) kind = 'push';
+  banner.classList.toggle('hidden', !kind);
+  banner.dataset.kind = kind || '';
+  if (kind === 'install') {
+    $('#banner-text').textContent = 'ホーム画面に追加すると、アプリとして使えます';
+    $('#banner-btn').textContent = 'インストール';
+  } else if (kind === 'push') {
+    $('#banner-text').textContent = '新着メッセージを通知で受け取りましょう';
+    $('#banner-btn').textContent = '通知をオン';
+  }
+  $('#install-btn').classList.toggle('hidden', !installPrompt);
+}
+
+$('#banner-btn').addEventListener('click', async () => {
+  if ($('#banner').dataset.kind === 'install') await doInstall();
+  else await setupPush(true);
+  updateBanner();
+});
+$('#banner-close').addEventListener('click', () => {
+  localStorage.setItem('dismiss:' + $('#banner').dataset.kind, '1');
+  updateBanner();
+});
+$('#install-btn').addEventListener('click', doInstall);
+
+// ---------- Service Worker ----------
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').catch((err) => console.warn('sw register failed', err));
+  // 通知をタップしたとき、開いているアプリでそのルームを表示
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'open-room' && state.me && state.rooms.has(e.data.room_id)) {
+      selectRoom(e.data.room_id);
+      closeSidebar();
+    }
+  });
+}
 
 // ---------- 設定 ----------
 
 $('#settings-btn').addEventListener('click', () => {
+  updateNotifyBtn();
   $('#name-form [name=display_name]').value = state.me.display_name;
   $('#settings-msg').textContent = '';
   $('#invite-out').classList.add('hidden');
@@ -600,6 +762,8 @@ $('#pw-form').addEventListener('submit', async (e) => {
     await api('PATCH', '/api/me', { current_password: f.get('current_password'), new_password: f.get('new_password') });
     e.target.reset();
     $('#settings-msg').textContent = 'パスワードを変更しました(他の端末はログアウトされます)';
+    // セッションが作り直されたので、この端末の通知を登録し直す
+    setupPush(false);
   } catch (err) {
     $('#settings-msg').textContent = err.message;
   }
@@ -613,13 +777,20 @@ $('#invite-btn').addEventListener('click', async () => {
     out.classList.remove('hidden');
     out.select();
     $('#settings-msg').textContent = `招待リンクを発行しました(${r.expires_in_days}日間有効・1回限り)。相手に送ってください。`;
-    navigator.clipboard?.writeText(out.value).catch(() => {});
+    if (navigator.share) {
+      // Android ではLINE・メールなどの共有画面を出す
+      navigator.share({ title: 'チャットへの招待', text: '登録用リンクです(1回限り)', url: out.value }).catch(() => {});
+    } else {
+      navigator.clipboard?.writeText(out.value).catch(() => {});
+    }
   } catch (err) {
     $('#settings-msg').textContent = err.message;
   }
 });
 
 $('#logout-btn').addEventListener('click', async () => {
+  await disablePush();
+  localStorage.removeItem('push'); // 次にログインしたら許可済みなら自動で再登録
   try { await api('POST', '/api/logout'); } catch (_) { /* ignore */ }
   $('#settings').close();
   logoutLocal();
@@ -634,8 +805,17 @@ function logoutLocal() {
 
 // ---------- スマホ用サイドバー ----------
 
-$('#menu-btn').addEventListener('click', () => $('#app').classList.add('side-open'));
+// Android の戻るボタンでサイドバーを閉じられるよう履歴を1つ積む
+$('#menu-btn').addEventListener('click', () => {
+  $('#app').classList.add('side-open');
+  history.pushState({ side: true }, '');
+});
 $('#backdrop').addEventListener('click', closeSidebar);
-function closeSidebar() { $('#app').classList.remove('side-open'); }
+function closeSidebar() {
+  if (!$('#app').classList.contains('side-open')) return;
+  $('#app').classList.remove('side-open');
+  if (history.state && history.state.side) history.back();
+}
+window.addEventListener('popstate', () => $('#app').classList.remove('side-open'));
 
 init();

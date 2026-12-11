@@ -36,32 +36,48 @@ const (
 var loginNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{2,32}$`)
 
 type Server struct {
-	store      *Store
-	hub        *Hub
-	uploadDir  string
-	maxUpload  int64
-	trustProxy bool
-	limiter    *rateLimiter
+	store        *Store
+	hub          *Hub
+	pusher       *Pusher
+	uploadDir    string
+	maxUpload    int64
+	trustProxy   bool
+	insecurePush bool // テスト用: http の購読先を許可
+	limiter      *rateLimiter
+}
+
+func init() {
+	mime.AddExtensionType(".webmanifest", "application/manifest+json")
 }
 
 type ctxKey struct{}
 
-func NewServer(store *Store, uploadDir string, maxUpload int64, trustProxy bool) *Server {
+func NewServer(store *Store, uploadDir string, maxUpload int64, trustProxy bool, pushSubject string) (*Server, error) {
+	pusher, err := NewPusher(store, pushSubject)
+	if err != nil {
+		return nil, err
+	}
 	return &Server{
 		store:      store,
 		hub:        NewHub(),
+		pusher:     pusher,
 		uploadDir:  uploadDir,
 		maxUpload:  maxUpload,
 		trustProxy: trustProxy,
 		limiter:    newRateLimiter(10, 15*time.Minute),
-	}
+	}, nil
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	static, _ := fs.Sub(webFS, "web")
-	mux.Handle("GET /", http.FileServer(http.FS(static)))
+	files := http.FileServer(http.FS(static))
+	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 更新がすぐ反映されるよう毎回検証させる(オフライン時は Service Worker のキャッシュを使う)
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	}))
 
 	mux.HandleFunc("POST /api/login", s.handleLogin)
 	mux.HandleFunc("POST /api/register", s.handleRegister)
@@ -76,6 +92,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rooms/{id}/messages", s.auth(s.handlePostMessage))
 	mux.HandleFunc("DELETE /api/messages/{id}", s.auth(s.handleDeleteMessage))
 	mux.HandleFunc("POST /api/invites", s.auth(s.handleCreateInvite))
+	mux.HandleFunc("GET /api/push/key", s.auth(s.handlePushKey))
+	mux.HandleFunc("POST /api/push/subscribe", s.auth(s.handlePushSubscribe))
+	mux.HandleFunc("DELETE /api/push/subscribe", s.auth(s.handlePushUnsubscribe))
 	mux.HandleFunc("GET /files/{name}", s.auth(s.handleFile))
 	mux.HandleFunc("GET /ws", s.auth(func(w http.ResponseWriter, r *http.Request, u *User) {
 		s.hub.serveWS(w, r, u)
@@ -419,7 +438,8 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request, _ *User)
 // handlePostMessage は multipart/form-data (body, file) または JSON ({"body":...}) を受け付ける。
 func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, u *User) {
 	roomID, ok := pathID(r)
-	if !ok || !s.store.RoomExists(roomID) {
+	roomName, exists := s.store.RoomName(roomID)
+	if !ok || !exists {
 		httpError(w, http.StatusNotFound, "room not found")
 		return
 	}
@@ -478,6 +498,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request, u *Us
 		return
 	}
 	s.hub.Broadcast(Event{Type: "message", Message: msg})
+	s.pusher.Notify(msg, roomName, s.hub.VisibleUsers())
 	writeJSON(w, http.StatusOK, msg)
 }
 
@@ -506,6 +527,48 @@ func (s *Server) handleDeleteMessage(w http.ResponseWriter, r *http.Request, u *
 	}
 	s.removeUpload(msg.storedAs)
 	s.hub.Broadcast(Event{Type: "deleted", ID: id, RoomID: msg.RoomID})
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// ---- プッシュ通知 ----
+
+func (s *Server) handlePushKey(w http.ResponseWriter, r *http.Request, _ *User) {
+	writeJSON(w, http.StatusOK, map[string]string{"key": s.pusher.PublicKey()})
+}
+
+func (s *Server) handlePushSubscribe(w http.ResponseWriter, r *http.Request, u *User) {
+	var sub PushSub
+	if err := readJSON(r, &sub); err != nil || sub.Keys.P256dh == "" || sub.Keys.Auth == "" {
+		httpError(w, http.StatusBadRequest, "invalid subscription")
+		return
+	}
+	if !validPushEndpoint(sub.Endpoint, s.insecurePush) {
+		httpError(w, http.StatusBadRequest, "invalid endpoint")
+		return
+	}
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		httpError(w, http.StatusUnauthorized, "login required")
+		return
+	}
+	if err := s.store.SavePushSub(u.ID, c.Value, &sub); err != nil {
+		log.Printf("save push subscription: %v", err)
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (s *Server) handlePushUnsubscribe(w http.ResponseWriter, r *http.Request, u *User) {
+	var req struct{ Endpoint string }
+	if err := readJSON(r, &req); err != nil {
+		httpError(w, http.StatusBadRequest, "invalid request")
+		return
+	}
+	if err := s.store.DeletePushSub(u.ID, req.Endpoint); err != nil {
+		httpError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
