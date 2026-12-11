@@ -1,0 +1,34 @@
+[Unit]
+Description=Small group chat server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=chat
+Group=chat
+Environment=CHAT_DATA=/var/lib/chat
+ExecStart=/opt/chat/chat serve -addr 127.0.0.1:8080 -trust-proxy -max-upload-mb 10
+Restart=on-failure
+RestartSec=3
+
+# データは /var/lib/chat (systemd が chat ユーザー所有で作成)
+StateDirectory=chat
+StateDirectoryMode=0750
+
+# 最小構成VPS向けのメモリ上限(通常は数十MBで動作)
+MemoryMax=256M
+
+# サンドボックス
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

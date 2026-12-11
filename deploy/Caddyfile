@@ -1,0 +1,13 @@
+# chat.example.com を自分のドメインに置き換えてください。
+# Caddy が Let's Encrypt の証明書を自動で取得・更新します。
+chat.example.com {
+	encode zstd gzip
+
+	# 添付ファイル上限(-max-upload-mb)より少し大きく
+	request_body {
+		max_size 12MB
+	}
+
+	# WebSocket も自動でプロキシされます
+	reverse_proxy 127.0.0.1:8080
+}
